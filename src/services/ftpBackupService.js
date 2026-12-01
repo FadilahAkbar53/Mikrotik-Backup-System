@@ -9,7 +9,7 @@ const activityLogService = require('./activityLogService');
 
 function slugify(text) {
     return text.toString().toLowerCase()
-        .replace(/\s+/g, '-')
+        .replace(/[_\s]+/g, '-')
         .replace(/[^\w\-]+/g, '')
         .replace(/\-\-+/g, '-')
         .replace(/^-+/, '')
@@ -51,33 +51,80 @@ class RouterFtpFileSystem extends FtpSrv.FileSystem {
                 const type = ext;
 
                 // Cross-Router Token Check: Verify if uploaded file belongs to a different registered router
-                const otherRouters = await db('routers')
-                    .whereNot('id', this.router.id)
-                    .select('id', 'name');
+                const nameWithoutExt = path.parse(baseName).name;
+                const cleanBaseName = slugify(nameWithoutExt);
+                const currentSlug = slugify(this.router.name || '');
+                const fileBaseSlug = cleanBaseName.replace(/-(backup|rsc)$/, '');
 
-                const cleanBaseName = slugify(baseName);
-                const matchedOther = otherRouters.find(r => {
-                    const otherSlug = slugify(r.name || '');
-                    return otherSlug.length >= 3 && cleanBaseName.includes(otherSlug);
-                });
+                // Extract meaningful tokens (length >= 3, excluding generic keywords)
+                const genericWords = new Set(['backup', 'rsc', 'router', 'server', 'mikrotik']);
+                const extractTokens = (slug) => slug.split('-').filter(t => t.length >= 3 && !genericWords.has(t));
 
-                if (matchedOther) {
-                    console.warn(`[FTP Server] Cross-router upload rejected! File '${baseName}' matches router '${matchedOther.name}' (ID: ${matchedOther.id}), but was sent with token of '${this.router.name}' (ID: ${this.router.id})`);
-                    try { if (fs.existsSync(fsPath)) fs.unlinkSync(fsPath); } catch (e) {}
-                    activityLogService.log({
-                        userId: this.router.user_id,
-                        routerId: this.router.id,
-                        type: 'ftp_error',
-                        action: 'Upload Ditolak: Token Tertukar (Mismatch Router)',
-                        description: `Berkas '${baseName}' ditolak karena berkas ini diidentifikasi milik router '${matchedOther.name}', namun diunggah menggunakan token router '${this.router.name}'. Mohon periksa script backup di MikroTik '${matchedOther.name}'.`,
-                        status: 'error',
-                        metadata: {
-                            fileName: baseName,
-                            tokenOwnerRouter: this.router.name,
-                            fileOwnerRouter: matchedOther.name
+                const currentTokens = extractTokens(currentSlug);
+                const fileTokens = extractTokens(fileBaseSlug);
+
+                // Words shared between current router and uploaded file
+                const commonWithCurrent = currentTokens.filter(t => fileTokens.includes(t));
+
+                // A file legitimately belongs to current router if:
+                // 1. File name contains router slug (e.g. 'cibodas-5-backup' contains 'cibodas-5')
+                // 2. Router slug contains file base slug (e.g. 'talaga-lampegan-gx4' contains 'talaga-lampegan')
+                // 3. Significant word overlap (e.g. both have 'talaga' and 'lampegan', or 'salamanjah')
+                const belongsToCurrentRouter =
+                    (currentSlug.length >= 3 && cleanBaseName.includes(currentSlug)) ||
+                    (fileBaseSlug.length >= 3 && currentSlug.includes(fileBaseSlug)) ||
+                    (commonWithCurrent.length > 0 && commonWithCurrent.length >= Math.min(fileTokens.length, currentTokens.length) * 0.5);
+
+                if (!belongsToCurrentRouter) {
+                    const otherRouters = await db('routers')
+                        .whereNot('id', this.router.id)
+                        .select('id', 'name');
+
+                    let matchedOther = null;
+                    let highestScore = 0;
+                    const currentScore = commonWithCurrent.length * 10;
+
+                    for (const r of otherRouters) {
+                        const otherSlug = slugify(r.name || '');
+                        if (otherSlug.length < 3) continue;
+
+                        const otherTokens = extractTokens(otherSlug);
+                        const commonTokens = otherTokens.filter(t => fileTokens.includes(t));
+
+                        let score = 0;
+                        if (otherSlug === fileBaseSlug || cleanBaseName === `${otherSlug}-backup` || cleanBaseName === `${otherSlug}-rsc`) {
+                            score = 100;
+                        } else if (fileBaseSlug === otherSlug || (fileBaseSlug.length >= 4 && otherSlug.length >= 4 && (fileBaseSlug.startsWith(otherSlug) || otherSlug.startsWith(fileBaseSlug)))) {
+                            score = 70 + Math.min(otherSlug.length, fileBaseSlug.length);
+                        } else if (commonTokens.length > 0) {
+                            score = commonTokens.length * 10;
                         }
-                    });
-                    return;
+
+                        // Only consider a true mismatch if score is high and beats current router score significantly
+                        if (score >= 40 && score > highestScore && score > currentScore + 20) {
+                            highestScore = score;
+                            matchedOther = r;
+                        }
+                    }
+
+                    if (matchedOther) {
+                        console.warn(`[FTP Server] Cross-router upload rejected! File '${baseName}' matches router '${matchedOther.name}' (ID: ${matchedOther.id}), but was sent with token of '${this.router.name}' (ID: ${this.router.id})`);
+                        try { if (fs.existsSync(fsPath)) fs.unlinkSync(fsPath); } catch (e) {}
+                        activityLogService.log({
+                            userId: this.router.user_id,
+                            routerId: this.router.id,
+                            type: 'ftp_error',
+                            action: 'Upload Ditolak: Token Tertukar (Mismatch Router)',
+                            description: `Berkas '${baseName}' ditolak karena berkas ini diidentifikasi milik router '${matchedOther.name}', namun diunggah menggunakan token router '${this.router.name}'. Mohon periksa script backup di MikroTik '${matchedOther.name}'.`,
+                            status: 'error',
+                            metadata: {
+                                fileName: baseName,
+                                tokenOwnerRouter: this.router.name,
+                                fileOwnerRouter: matchedOther.name
+                            }
+                        });
+                        return;
+                    }
                 }
 
                 console.log(`[FTP Server] Upload completed for router '${this.router.name}': ${baseName} (${stats.size} bytes)`);

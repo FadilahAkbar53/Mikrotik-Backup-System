@@ -27,7 +27,7 @@ module.exports = {
                 buildRouterQuery(user, { search, status, userId, sort })
             ]);
 
-            const countQuery = query.clone().clearSelect().clearOrder().countDistinct('routers.id as count').first();
+            const countQuery = query.clone().clearSelect().clearOrder().clearGroup().countDistinct('routers.id as count').first();
             const countRow = await countQuery;
             const total = parseInt(countRow ? countRow.count : 0, 10) || 0;
 
@@ -612,7 +612,6 @@ async function buildRouterQuery(user, { search = '', status = 'all', userId = 'a
         query = query.where(function() {
             this.where('routers.name', 'like', `%${search}%`)
                 .orWhere('routers.api_token', 'like', `%${search}%`)
-                .orWhere('routers.ip_address', 'like', `%${search}%`)
                 .orWhere('users.name', 'like', `%${search}%`)
                 .orWhere('users.email', 'like', `%${search}%`);
         });

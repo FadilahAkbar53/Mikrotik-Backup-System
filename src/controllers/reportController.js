@@ -1,5 +1,33 @@
 const db = require('../config/database');
 const voucherReportService = require('../services/voucherReportService');
+const activityLogService = require('../services/activityLogService');
+
+function parseExportFilters(query = {}) {
+    return {
+        month: (query.month || '').trim(),
+        date: (query.date || '').trim(),
+        startDate: (query.start_date || '').trim(),
+        endDate: (query.end_date || '').trim(),
+        profile: (query.profile || '').trim(),
+        search: (query.search || query.report_search || query.q || '').trim()
+    };
+}
+
+function isSafeModeRequested(query = {}) {
+    const val = String(query.safe_mode || '').toLowerCase();
+    return val === '1' || val === 'true' || val === 'yes';
+}
+
+async function findAuthorizedRouter(user, routerId) {
+    const router = await db('routers').where('id', routerId).first();
+    if (!router) {
+        return { error: 'Router tidak ditemukan.', status: 404, router: null };
+    }
+    if (user.role !== 'admin' && router.user_id !== user.id) {
+        return { error: 'Akses ke data router ini ditolak.', status: 403, router: null };
+    }
+    return { error: null, status: 200, router };
+}
 
 const reportController = {
     /**
@@ -154,6 +182,105 @@ const reportController = {
             req.flash('error', 'Gagal sinkronisasi laporan voucher: ' + err.message);
             const redirectUrl = req.headers.referer || `/reports?router_id=${req.params.routerId}`;
             return res.redirect(redirectUrl);
+        }
+    },
+
+    /**
+     * Preview generated merged .rsc voucher report script (JSON)
+     */
+    async previewRsc(req, res) {
+        try {
+            const user = req.session.user;
+            const routerId = parseInt(req.params.routerId, 10);
+            const { error, status } = await findAuthorizedRouter(user, routerId);
+            if (error) {
+                return res.status(status).json({ success: false, message: error });
+            }
+
+            const filters = parseExportFilters(req.query);
+            const safeMode = isSafeModeRequested(req.query);
+            const previewLimit = parseInt(req.query.limit, 10) || 500;
+
+            const result = await voucherReportService.previewRscReport(routerId, filters, {
+                safeMode,
+                previewLimit
+            });
+
+            return res.json({
+                success: true,
+                filename: result.filename,
+                routerName: result.routerName,
+                filterLabel: result.filterLabel,
+                totalRecords: result.totalRecords,
+                shownRecords: result.shownRecords,
+                truncated: result.truncated,
+                totalRevenueFormatted: result.totalRevenueFormatted,
+                safeMode: result.safeMode,
+                content: result.content
+            });
+        } catch (err) {
+            console.error('[ReportController previewRsc] Error:', err);
+            return res.status(500).json({
+                success: false,
+                message: 'Gagal membuat preview script .rsc: ' + err.message
+            });
+        }
+    },
+
+    /**
+     * Generate and download a clean merged .rsc voucher report file
+     */
+    async exportRsc(req, res) {
+        try {
+            const user = req.session.user;
+            const routerId = parseInt(req.params.routerId, 10);
+            const { error, router } = await findAuthorizedRouter(user, routerId);
+            if (error) {
+                req.flash('error', error);
+                return res.redirect('/reports');
+            }
+
+            const filters = parseExportFilters(req.query);
+            const safeMode = isSafeModeRequested(req.query);
+            const meta = await voucherReportService.getRscExportSummary(routerId, filters);
+
+            if (meta.totalRecords === 0) {
+                req.flash('warning', `Tidak ada transaksi voucher pada router '${router.name}' yang sesuai dengan filter (${meta.filterLabel}) untuk diexport ke .rsc.`);
+                const redirectUrl = req.headers.referer || `/reports?router_id=${routerId}`;
+                return res.redirect(redirectUrl);
+            }
+
+            res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+            res.setHeader('Content-Disposition', `attachment; filename="${meta.filename}"`);
+            res.setHeader('X-Content-Type-Options', 'nosniff');
+
+            await voucherReportService.streamRscReport(routerId, filters, { safeMode }, res);
+            res.end();
+
+            activityLogService.log({
+                userId: user.id,
+                routerId: router.id,
+                type: 'report_export',
+                action: 'Export Laporan Voucher (.RSC)',
+                description: `Pengguna '${user.name}' mengexport ${meta.totalRecords.toLocaleString('id-ID')} transaksi voucher router '${router.name}' ke berkas '${meta.filename}' (${meta.filterLabel})`,
+                status: 'success',
+                ipAddress: req.ip,
+                metadata: {
+                    filename: meta.filename,
+                    totalRecords: meta.totalRecords,
+                    totalRevenue: meta.totalRevenue,
+                    safeMode,
+                    filters
+                }
+            });
+        } catch (err) {
+            console.error('[ReportController exportRsc] Error:', err);
+            if (!res.headersSent) {
+                req.flash('error', 'Gagal mengexport file report .rsc: ' + err.message);
+                const redirectUrl = req.headers.referer || `/reports?router_id=${req.params.routerId}`;
+                return res.redirect(redirectUrl);
+            }
+            res.end();
         }
     }
 };

@@ -66,6 +66,8 @@ router.post('/routers/:id/manual-upload', webUpload.single('backup_file'), route
 // Hotspot Voucher Reports
 router.get('/reports', reportController.index);
 router.post('/reports/:routerId/sync', reportController.sync);
+router.get('/reports/:routerId/export-rsc', reportController.exportRsc);
+router.get('/reports/:routerId/export-rsc/preview', reportController.previewRsc);
 
 // Secure Backup Download, Preview & Management
 router.post('/backup/bulk-delete', backupController.bulkDelete);

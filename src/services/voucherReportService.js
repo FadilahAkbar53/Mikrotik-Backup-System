@@ -1,6 +1,7 @@
 const fs = require('fs');
 const readline = require('readline');
 const path = require('path');
+const dayjs = require('dayjs');
 const db = require('../config/database');
 
 const MONTH_MAP = {
@@ -36,6 +37,30 @@ const INDONESIAN_MONTHS = {
     '11': 'November',
     '12': 'Desember'
 };
+
+const MONTH_NAMES_EN = {
+    '01': 'jan',
+    '02': 'feb',
+    '03': 'mar',
+    '04': 'apr',
+    '05': 'may',
+    '06': 'jun',
+    '07': 'jul',
+    '08': 'aug',
+    '09': 'sep',
+    '10': 'oct',
+    '11': 'nov',
+    '12': 'dec'
+};
+
+function escapeRscString(val) {
+    if (val === null || val === undefined) return '';
+    return String(val)
+        .replace(/[\r\n]+/g, ' ')
+        .replace(/\\/g, '\\\\')
+        .replace(/"/g, '\\"')
+        .replace(/\$/g, '\\$');
+}
 
 function slugify(text) {
     return text.toString().toLowerCase()
@@ -394,17 +419,13 @@ class VoucherReportService {
      * Get high-level summary KPIs (Total Omset, Total Voucher, Unique Profiles)
      */
     async getReportSummary(routerId, filters = {}) {
-        let query = db('voucher_reports').where('router_id', routerId);
-
-        if (filters.month) {
-            query = query.where('sale_month', filters.month);
-        }
-        if (filters.profile) {
-            query = query.where('profile', filters.profile);
-        }
-        if (filters.date) {
-            query = query.where('sale_date', filters.date);
-        }
+        const query = this.buildFilteredQuery(routerId, {
+            month: filters.month,
+            profile: filters.profile,
+            date: filters.date,
+            startDate: filters.startDate,
+            endDate: filters.endDate
+        });
 
         const stats = await query.clone().select(
             db.raw('COALESCE(SUM(price), 0) as total_revenue'),
@@ -542,27 +563,7 @@ class VoucherReportService {
      */
     async getTransactions(routerId, filters = {}, page = 1, limit = 20) {
         const offset = (page - 1) * limit;
-        let query = db('voucher_reports').where('router_id', routerId);
-
-        if (filters.month) {
-            query = query.where('sale_month', filters.month);
-        }
-        if (filters.profile) {
-            query = query.where('profile', filters.profile);
-        }
-        if (filters.date) {
-            query = query.where('sale_date', filters.date);
-        }
-        if (filters.search) {
-            const term = `%${filters.search.trim()}%`;
-            query = query.where(function() {
-                this.where('voucher_code', 'like', term)
-                    .orWhere('profile', 'like', term)
-                    .orWhere('ip_address', 'like', term)
-                    .orWhere('mac_address', 'like', term)
-                    .orWhere('comment', 'like', term);
-            });
-        }
+        const query = this.buildFilteredQuery(routerId, filters);
 
         const countRow = await query.clone().count('id as count').first();
         const total = parseInt(countRow.count, 10) || 0;
@@ -610,6 +611,311 @@ class VoucherReportService {
             .orderBy('profile', 'asc');
 
         return rows.map(r => r.profile);
+    }
+
+    /**
+     * Build filtered base query on voucher_reports for shared querying and RSC export
+     */
+    buildFilteredQuery(routerId, filters = {}) {
+        let query = db('voucher_reports').where('router_id', routerId);
+
+        if (filters.month) {
+            query = query.where('sale_month', filters.month);
+        }
+        if (filters.date) {
+            query = query.where('sale_date', filters.date);
+        }
+        if (filters.startDate) {
+            query = query.where('sale_date', '>=', filters.startDate);
+        }
+        if (filters.endDate) {
+            query = query.where('sale_date', '<=', filters.endDate);
+        }
+        if (filters.profile) {
+            query = query.where('profile', filters.profile);
+        }
+        if (filters.search) {
+            const term = `%${filters.search.trim()}%`;
+            query = query.where(function() {
+                this.where('voucher_code', 'like', term)
+                    .orWhere('profile', 'like', term)
+                    .orWhere('ip_address', 'like', term)
+                    .orWhere('mac_address', 'like', term)
+                    .orWhere('comment', 'like', term);
+            });
+        }
+
+        return query;
+    }
+
+    /**
+     * Format MikroTik date string (e.g. "nov/01/2026") from stored voucher record
+     */
+    formatRscDateStr(row) {
+        if (row.raw_date_str && String(row.raw_date_str).trim()) {
+            return String(row.raw_date_str).trim();
+        }
+        if (row.sale_date && /^\d{4}-\d{2}-\d{2}$/.test(String(row.sale_date))) {
+            const [y, m, d] = String(row.sale_date).split('-');
+            const mmm = MONTH_NAMES_EN[m] || m;
+            return `${mmm}/${d}/${y}`;
+        }
+        return '';
+    }
+
+    /**
+     * Format Mikhmon owner string (e.g. "nov2026") from stored voucher record
+     */
+    formatRscOwner(row) {
+        const monthSource = row.sale_month || (row.sale_date ? String(row.sale_date).slice(0, 7) : '');
+        if (/^\d{4}-\d{2}$/.test(monthSource)) {
+            const [y, m] = monthSource.split('-');
+            const mmm = MONTH_NAMES_EN[m] || m;
+            return `${mmm}${y}`;
+        }
+        return 'mikhmon';
+    }
+
+    /**
+     * Format a single voucher_reports row into a clean MikroTik /system script line
+     */
+    formatRscLine(row, safeMode = false) {
+        const dateStr = this.formatRscDateStr(row);
+        const timeStr = (row.sale_time || '00:00:00').trim();
+        const voucherCode = (row.voucher_code || '').trim();
+        const numPrice = Number(row.price) || 0;
+        const priceStr = Number.isInteger(numPrice) || numPrice % 1 === 0
+            ? String(Math.round(numPrice))
+            : String(numPrice);
+        const ip = (row.ip_address || '').trim();
+        const mac = (row.mac_address || '').trim();
+        const validity = (row.validity || '').trim();
+        const profile = (row.profile || 'UNKNOWN').trim();
+        const comment = (row.comment || '').trim();
+
+        const rawName = `${dateStr}-|-${timeStr}-|-${voucherCode}-|-${priceStr}-|-${ip}-|-${mac}-|-${validity}-|-${profile}-|-${comment}`;
+        const escapedName = escapeRscString(rawName);
+        const escapedSource = escapeRscString(dateStr || String(row.sale_date || ''));
+        const owner = this.formatRscOwner(row);
+        const policy = 'ftp,reboot,read,write,policy,test,password,sniff,sensitive,romon';
+
+        const addCmd = `add comment=mikhmon dont-require-permissions=no name="${escapedName}" owner=${owner} policy=${policy} source="${escapedSource}"`;
+
+        if (safeMode) {
+            return `:if ([:len [find name="${escapedName}"]] = 0) do={ ${addCmd} }`;
+        }
+        return addCmd;
+    }
+
+    /**
+     * Build descriptive filename and filter label for RSC report exports
+     */
+    buildRscExportMeta(routerName, filters = {}) {
+        const routerSlug = slugify(routerName || 'router') || 'router';
+        const periodParts = [];
+        const labelParts = [];
+
+        if (filters.date) {
+            periodParts.push(filters.date);
+            labelParts.push(`Tanggal: ${filters.date}`);
+        } else if (filters.startDate || filters.endDate) {
+            const from = filters.startDate || 'awal';
+            const to = filters.endDate || 'akhir';
+            periodParts.push(`${from}_sd_${to}`);
+            labelParts.push(`Rentang: ${from} s/d ${to}`);
+        } else if (filters.month) {
+            periodParts.push(filters.month);
+            labelParts.push(`Bulan: ${this.formatMonthName(filters.month)}`);
+        } else {
+            periodParts.push('semua-periode');
+            labelParts.push('Semua Periode');
+        }
+
+        if (filters.profile) {
+            periodParts.push(slugify(filters.profile) || 'profil');
+            labelParts.push(`Profil: ${filters.profile}`);
+        }
+        if (filters.search) {
+            labelParts.push(`Kata kunci: "${filters.search}"`);
+        }
+
+        const filename = `report-${routerSlug}-${periodParts.join('-')}.rsc`;
+        const filterLabel = labelParts.join(' | ');
+
+        return { filename, filterLabel };
+    }
+
+    /**
+     * Build RSC script header block (comments + /system script section)
+     */
+    buildRscHeader({ routerName, filterLabel, totalRecords, totalRevenueFormatted, safeMode }) {
+        const lines = [
+            '# ====================================================================',
+            '# MikroTik Mikhmon Voucher Report Export (.rsc)',
+            `# Router         : ${routerName}`,
+            `# Filter Data    : ${filterLabel}`,
+            `# Total Voucher  : ${totalRecords.toLocaleString('id-ID')} transaksi`,
+            `# Total Omset    : ${totalRevenueFormatted}`,
+            `# Mode Import    : ${safeMode ? 'Safe Import (Anti-Duplikat)' : 'Standar MikroTik Export'}`,
+            `# Generated      : ${dayjs().format('YYYY-MM-DD HH:mm:ss')}`,
+            '# Catatan        : Hanya berisi data laporan voucher (/system script comment=mikhmon)',
+            '#                  tanpa script konfigurasi router lainnya.',
+            '# ====================================================================',
+            '/system script',
+            ''
+        ];
+        return lines.join('\n');
+    }
+
+    /**
+     * Get summary metadata for RSC export before previewing or streaming
+     */
+    async getRscExportSummary(routerId, filters = {}) {
+        const router = await db('routers').where('id', routerId).first();
+        if (!router) {
+            throw new Error('Router tidak ditemukan.');
+        }
+
+        const baseQuery = this.buildFilteredQuery(routerId, filters);
+        const stats = await baseQuery.clone().select(
+            db.raw('COUNT(id) as total_records'),
+            db.raw('COALESCE(SUM(price), 0) as total_revenue')
+        ).first();
+
+        const totalRecords = parseInt(stats?.total_records, 10) || 0;
+        const totalRevenue = parseFloat(stats?.total_revenue) || 0;
+        const totalRevenueFormatted = this.formatRupiah(totalRevenue);
+        const { filename, filterLabel } = this.buildRscExportMeta(router.name, filters);
+
+        return {
+            router,
+            routerName: router.name,
+            totalRecords,
+            totalRevenue,
+            totalRevenueFormatted,
+            filename,
+            filterLabel
+        };
+    }
+
+    /**
+     * Generate a bounded preview of the merged .rsc report script
+     */
+    async previewRscReport(routerId, filters = {}, options = {}) {
+        const safeMode = options.safeMode === true || options.safeMode === '1' || options.safeMode === 'true';
+        const previewLimit = Math.max(1, Math.min(2000, parseInt(options.previewLimit, 10) || 500));
+
+        const meta = await this.getRscExportSummary(routerId, filters);
+        const header = this.buildRscHeader({
+            routerName: meta.routerName,
+            filterLabel: meta.filterLabel,
+            totalRecords: meta.totalRecords,
+            totalRevenueFormatted: meta.totalRevenueFormatted,
+            safeMode
+        });
+
+        if (meta.totalRecords === 0) {
+            return {
+                ...meta,
+                safeMode,
+                shownRecords: 0,
+                truncated: false,
+                content: `${header}# (Tidak ada transaksi voucher yang sesuai dengan filter ini)\n`
+            };
+        }
+
+        const rows = await this.buildFilteredQuery(routerId, filters)
+            .select(
+                'id', 'voucher_code', 'price', 'profile', 'validity',
+                'ip_address', 'mac_address', 'comment',
+                'sale_date', 'sale_time', 'sale_month', 'raw_date_str'
+            )
+            .orderBy('sale_date', 'asc')
+            .orderBy('sale_time', 'asc')
+            .orderBy('id', 'asc')
+            .limit(previewLimit);
+
+        const bodyLines = rows.map(row => this.formatRscLine(row, safeMode));
+        const truncated = meta.totalRecords > rows.length;
+        const footerNote = truncated
+            ? `\n# ... (${(meta.totalRecords - rows.length).toLocaleString('id-ID')} baris lainnya tidak ditampilkan di preview. Klik "Download .RSC" untuk mengunduh seluruh ${meta.totalRecords.toLocaleString('id-ID')} baris lengkap.)\n`
+            : '\n';
+
+        return {
+            ...meta,
+            safeMode,
+            shownRecords: rows.length,
+            truncated,
+            content: header + bodyLines.join('\n') + footerNote
+        };
+    }
+
+    /**
+     * Stream the complete merged .rsc report file in chunks to a writable stream
+     */
+    async streamRscReport(routerId, filters = {}, options = {}, writable) {
+        const safeMode = options.safeMode === true || options.safeMode === '1' || options.safeMode === 'true';
+        const meta = await this.getRscExportSummary(routerId, filters);
+
+        const header = this.buildRscHeader({
+            routerName: meta.routerName,
+            filterLabel: meta.filterLabel,
+            totalRecords: meta.totalRecords,
+            totalRevenueFormatted: meta.totalRevenueFormatted,
+            safeMode
+        });
+
+        writable.write(header);
+
+        if (meta.totalRecords === 0) {
+            writable.write('# (Tidak ada transaksi voucher yang sesuai dengan filter ini)\n');
+            return meta;
+        }
+
+        const chunkSize = 2000;
+        let lastSaleDate = null;
+        let lastSaleTime = null;
+        let lastId = 0;
+        let written = 0;
+
+        while (true) {
+            let chunkQuery = this.buildFilteredQuery(routerId, filters)
+                .select(
+                    'id', 'voucher_code', 'price', 'profile', 'validity',
+                    'ip_address', 'mac_address', 'comment',
+                    'sale_date', 'sale_time', 'sale_month', 'raw_date_str'
+                )
+                .orderBy('sale_date', 'asc')
+                .orderBy('sale_time', 'asc')
+                .orderBy('id', 'asc')
+                .limit(chunkSize);
+
+            if (lastSaleDate !== null) {
+                chunkQuery = chunkQuery.whereRaw(
+                    '(sale_date > ? OR (sale_date = ? AND sale_time > ?) OR (sale_date = ? AND sale_time = ? AND id > ?))',
+                    [lastSaleDate, lastSaleDate, lastSaleTime, lastSaleDate, lastSaleTime, lastId]
+                );
+            }
+
+            const rows = await chunkQuery;
+            if (!rows || rows.length === 0) break;
+
+            const chunkText = rows.map(row => this.formatRscLine(row, safeMode)).join('\n') + '\n';
+            writable.write(chunkText);
+
+            written += rows.length;
+            const last = rows[rows.length - 1];
+            lastSaleDate = last.sale_date;
+            lastSaleTime = last.sale_time;
+            lastId = last.id;
+
+            if (rows.length < chunkSize) break;
+        }
+
+        return {
+            ...meta,
+            writtenRecords: written
+        };
     }
 
     /**

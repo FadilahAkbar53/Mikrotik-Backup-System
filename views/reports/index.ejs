@@ -65,6 +65,11 @@
                     </div>
                 </div>
 
+                <button type="button" class="btn btn-sm btn-success d-inline-flex align-items-center gap-1.5 shadow-sm" data-bs-toggle="modal" data-bs-target="#exportRscModal" title="Generate dan export data voucher menjadi 1 file .rsc bersih tanpa konfigurasi router lain">
+                    <i class="bi bi-file-earmark-code-fill"></i>
+                    <span>Export Report .RSC</span>
+                </button>
+
                 <a href="/routers/<%= selectedRouterId %>" class="btn btn-sm btn-light border text-secondary shadow-sm">
                     <i class="bi bi-box-arrow-up-right me-1"></i> Detail Router
                 </a>
@@ -564,6 +569,16 @@
         </div>
     <% } %>
 </div>
+
+<% if (selectedRouter) { %>
+    <%- include('../components/export-rsc-modal', {
+        exportRouterId: selectedRouterId,
+        exportRouterName: selectedRouter.name,
+        exportAvailableMonths: availableMonths,
+        exportAvailableProfiles: availableProfiles,
+        exportFilters: filters
+    }) %>
+<% } %>
 
 <!-- Chart.js and Sync Button Spinner Script -->
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.2/dist/chart.umd.min.js"></script>

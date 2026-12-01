@@ -213,6 +213,10 @@
                         </ul>
                     </div>
                 </div>
+                <button type="button" class="btn btn-sm btn-success d-inline-flex align-items-center gap-1.5 shadow-sm" data-bs-toggle="modal" data-bs-target="#exportRscModal" title="Generate dan export data voucher menjadi 1 file .rsc bersih tanpa konfigurasi router lain">
+                    <i class="bi bi-file-earmark-code-fill"></i>
+                    <span>Export Report .RSC</span>
+                </button>
                 <a href="/reports?router_id=<%= router.id %>" class="btn btn-sm btn-primary shadow-sm">
                     <i class="bi bi-arrows-fullscreen me-1"></i> Buka Halaman Laporan Penuh
                 </a>
@@ -635,6 +639,14 @@
                 </div>
             <% } %>
         </div>
+
+        <%- include('../components/export-rsc-modal', {
+            exportRouterId: router.id,
+            exportRouterName: router.name,
+            exportAvailableMonths: reportData.availableMonths,
+            exportAvailableProfiles: reportData.availableProfiles,
+            exportFilters: reportData.filters
+        }) %>
 
     <% } else { %>
         <!-- RIWAYAT BACKUP TAB (DEFAULT) -->
