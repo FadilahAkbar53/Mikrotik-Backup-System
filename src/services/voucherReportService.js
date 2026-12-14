@@ -3,6 +3,7 @@ const readline = require('readline');
 const path = require('path');
 const dayjs = require('dayjs');
 const db = require('../config/database');
+const { findForeignRouterMatch } = require('../utils/routerFileMatcher');
 
 const MONTH_MAP = {
     jan: '01',
@@ -231,10 +232,8 @@ class VoucherReportService {
         // Cross-router check: Ensure the file doesn't match another router
         const router = await db('routers').where('id', routerId).first();
         if (router) {
-            const fileName = path.basename(filePath).toLowerCase();
             const otherRouters = await db('routers').whereNot('id', routerId).select('id', 'name');
-            const otherSlugs = otherRouters.map(r => ({ name: r.name, slug: slugify(r.name || '') })).filter(r => r.slug.length >= 3);
-            const matchedOther = otherSlugs.find(o => fileName.includes(o.slug));
+            const matchedOther = findForeignRouterMatch(filePath, router, otherRouters);
             if (matchedOther) {
                 console.warn(`[VoucherReport] Blocked auto-sync: File '${path.basename(filePath)}' matches another router '${matchedOther.name}'. Skipping parsing for router '${router.name}'.`);
                 return { totalParsed: 0, newInserted: 0, totalExisting: 0, skipped: true };
@@ -333,15 +332,10 @@ class VoucherReportService {
 
         // 3. Filter out files that match a DIFFERENT registered router in the database (cross-token contamination)
         const otherRouters = await db('routers').whereNot('id', routerId).select('id', 'name');
-        const otherSlugs = otherRouters.map(r => ({
-            name: r.name,
-            slug: slugify(r.name || '')
-        })).filter(r => r.slug.length >= 3);
 
         const validFilePaths = [];
         for (const filePath of existingFilePaths) {
-            const fileName = path.basename(filePath).toLowerCase();
-            const matchedOther = otherSlugs.find(o => fileName.includes(o.slug));
+            const matchedOther = findForeignRouterMatch(filePath, router, otherRouters);
             if (matchedOther) {
                 console.warn(`[VoucherReport] Skipping foreign file '${path.basename(filePath)}' belonging to other router '${matchedOther.name}' during sync of router '${router.name}'.`);
                 continue;
