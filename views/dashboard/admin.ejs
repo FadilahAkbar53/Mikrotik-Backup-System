@@ -21,13 +21,15 @@
     <div class="col-6 col-lg-3">
         <div class="card border-0 shadow-sm rounded-3 p-3 bg-white h-100">
             <div class="text-muted small text-uppercase fw-semibold mb-1" style="font-size: 0.72rem; letter-spacing: 0.03em;">Total Router</div>
-            <h4 class="fw-bold text-dark mb-0"><%= totalRouters %> <span class="fs-6 fw-normal text-muted">unit (<%= totalUsers %> tenant)</span></h4>
+            <h4 class="fw-bold text-dark mb-0">
+                <%= totalRouters %> <span class="fs-6 fw-normal text-muted">unit (<%= totalUsers %> tenant<% if (typeof inactiveRoutersCount !== 'undefined' && inactiveRoutersCount > 0) { %> &bull; <a href="/routers?status=inactive" class="text-decoration-none text-secondary"><%= inactiveRoutersCount %> nonaktif</a><% } %>)</span>
+            </h4>
         </div>
     </div>
     <div class="col-6 col-lg-3">
         <div class="card border-0 shadow-sm rounded-3 p-3 bg-white h-100">
             <div class="text-muted small text-uppercase fw-semibold mb-1" style="font-size: 0.72rem; letter-spacing: 0.03em;">Router Sehat (&lt; 24 Jam)</div>
-            <h4 class="fw-bold text-dark mb-0"><%= healthyRoutersCount %> <span class="fs-6 fw-normal text-muted">/ <%= totalRouters %> normal</span></h4>
+            <h4 class="fw-bold text-dark mb-0"><%= healthyRoutersCount %> <span class="fs-6 fw-normal text-muted">/ <%= typeof activeRoutersCount !== 'undefined' ? activeRoutersCount : totalRouters %> aktif</span></h4>
         </div>
     </div>
     <div class="col-6 col-lg-3">

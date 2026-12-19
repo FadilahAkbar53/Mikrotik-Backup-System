@@ -81,6 +81,9 @@ module.exports = {
                         name: r.name,
                         ip_address: r.ip_address || '',
                         api_token: r.api_token,
+                        is_active: r.is_active !== 0 && r.is_active !== false,
+                        deactivated_at: r.deactivated_at || null,
+                        deactivation_reason: r.deactivation_reason || null,
                         owner_name: r.owner_name || '',
                         owner_email: r.owner_email || '',
                         last_backup_time: r.last_backup_time,
@@ -97,11 +100,14 @@ module.exports = {
             res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
 
             let csv = '\uFEFF';
-            csv += 'No,ID Router,Nama Router,Pemilik (Tenant),Email Pemilik,IP Address,API Token,Status Kesehatan,Terakhir Sukses Backup,Total File Backup,Total Ukuran (MB),Tanggal Didaftarkan\n';
+            csv += 'No,ID Router,Nama Router,Pemilik (Tenant),Email Pemilik,IP Address,API Token,Status Kesehatan,Catatan Nonaktif,Terakhir Sukses Backup,Total File Backup,Total Ukuran (MB),Tanggal Didaftarkan\n';
 
             routers.forEach((r, idx) => {
-                const isHealthy = r.last_backup_time && dayjs(r.last_backup_time).isAfter(dayjs(threshold));
-                const statusText = !r.last_backup_time ? 'Belum Pernah' : (isHealthy ? 'Sehat' : 'Perlu Perhatian');
+                const isActiveRouter = r.is_active !== 0 && r.is_active !== false;
+                const isHealthy = isActiveRouter && r.last_backup_time && dayjs(r.last_backup_time).isAfter(dayjs(threshold));
+                const statusText = !isActiveRouter
+                    ? 'Dinonaktifkan'
+                    : (!r.last_backup_time ? 'Belum Pernah' : (isHealthy ? 'Sehat' : 'Perlu Perhatian'));
                 const lastBackup = r.last_backup_time ? dayjs(r.last_backup_time).format('YYYY-MM-DD HH:mm:ss') : 'Belum Ada';
                 const sizeMB = (parseInt(r.total_size || 0, 10) / (1024 * 1024)).toFixed(2);
                 const createdAt = dayjs(r.created_at).format('YYYY-MM-DD HH:mm:ss');
@@ -117,6 +123,7 @@ module.exports = {
                     clean(r.ip_address || '-'),
                     clean(r.api_token || '-'),
                     clean(statusText),
+                    clean(!isActiveRouter ? (r.deactivation_reason || '-') : '-'),
                     clean(lastBackup),
                     r.backups_count,
                     sizeMB,
@@ -438,16 +445,160 @@ module.exports = {
                 return res.redirect(`/routers/${id}/edit`);
             }
 
-            await db('routers').where('id', id).update({
+            const updateData = {
                 name: name.trim(),
                 updated_at: db.fn.now()
-            });
+            };
 
-            req.flash('success', 'Nama router berhasil diperbarui.');
+            if (typeof req.body.is_active !== 'undefined') {
+                const nextActive = req.body.is_active === '1' || req.body.is_active === 'true' || req.body.is_active === true;
+                const reason = (req.body.deactivation_reason || '').trim().slice(0, 255);
+                updateData.is_active = nextActive ? 1 : 0;
+                if (!nextActive) {
+                    const wasActive = router.is_active !== 0 && router.is_active !== false;
+                    updateData.deactivated_at = wasActive ? db.fn.now() : (router.deactivated_at || db.fn.now());
+                    updateData.deactivation_reason = reason || null;
+                } else {
+                    updateData.deactivated_at = null;
+                    updateData.deactivation_reason = null;
+                }
+            }
+
+            await db('routers').where('id', id).update(updateData);
+
+            req.flash('success', 'Informasi router berhasil diperbarui.');
             return res.redirect(`/routers/${id}`);
         } catch (err) {
             req.flash('error', 'Gagal memperbarui router: ' + err.message);
             return res.redirect(`/routers/${req.params.id}/edit`);
+        }
+    },
+
+    async toggleStatus(req, res) {
+        try {
+            const { id } = req.params;
+            const user = req.session.user;
+
+            const router = await db('routers').where('id', id).first();
+            if (!router) {
+                req.flash('error', 'Router tidak ditemukan.');
+                return res.redirect('/routers');
+            }
+
+            if (user.role !== 'admin' && router.user_id !== user.id) {
+                req.flash('error', 'Akses ditolak.');
+                return res.redirect('/routers');
+            }
+
+            const currentlyActive = router.is_active !== 0 && router.is_active !== false;
+            const nextActive = typeof req.body.is_active !== 'undefined'
+                ? (req.body.is_active === '1' || req.body.is_active === 'true' || req.body.is_active === 1)
+                : !currentlyActive;
+            const reason = (req.body.deactivation_reason || '').trim().slice(0, 255);
+
+            await db('routers').where('id', id).update({
+                is_active: nextActive ? 1 : 0,
+                deactivated_at: nextActive ? null : db.fn.now(),
+                deactivation_reason: nextActive ? null : (reason || null),
+                updated_at: db.fn.now()
+            });
+
+            await activityLogService.log({
+                userId: user.id,
+                routerId: router.id,
+                type: 'router',
+                action: nextActive ? 'Router Diaktifkan Kembali' : 'Router Dinonaktifkan (Arsip)',
+                description: nextActive
+                    ? `Pengguna '${user.name}' mengaktifkan kembali monitoring router '${router.name}'.`
+                    : `Pengguna '${user.name}' menonaktifkan router '${router.name}'${reason ? ` (Alasan: ${reason})` : ''}. Arsip backup dan laporan voucher tetap tersimpan.`,
+                ipAddress: req.ip,
+                status: nextActive ? 'success' : 'info',
+                metadata: { is_active: nextActive, deactivation_reason: nextActive ? null : (reason || null) }
+            });
+
+            req.flash(
+                'success',
+                nextActive
+                    ? `Router '${router.name}' telah diaktifkan kembali dalam monitoring.`
+                    : `Router '${router.name}' dinonaktifkan (arsip). Arsip backup dan laporan voucher tetap aman tersimpan.`
+            );
+
+            const redirectUrl = req.body.redirect_to || req.headers.referer || `/routers/${id}`;
+            return res.redirect(redirectUrl);
+        } catch (err) {
+            console.error('[RouterController] Toggle status error:', err);
+            req.flash('error', 'Gagal mengubah status router: ' + err.message);
+            return res.redirect(`/routers/${req.params.id}`);
+        }
+    },
+
+    async bulkStatus(req, res) {
+        try {
+            const user = req.session.user;
+            let ids = req.body.router_ids || req.body['router_ids[]'];
+            const action = (req.body.action || '').trim().toLowerCase();
+            const reason = (req.body.deactivation_reason || '').trim().slice(0, 255);
+
+            if (!ids) {
+                req.flash('error', 'Tidak ada router yang dipilih.');
+                return res.redirect('/routers');
+            }
+            if (!['activate', 'deactivate'].includes(action)) {
+                req.flash('error', 'Aksi status massal tidak valid.');
+                return res.redirect('/routers');
+            }
+
+            if (!Array.isArray(ids)) {
+                ids = [ids];
+            }
+            ids = ids.map(id => parseInt(id, 10)).filter(id => !isNaN(id) && id > 0);
+            if (ids.length === 0) {
+                req.flash('error', 'Pilihan router tidak valid.');
+                return res.redirect('/routers');
+            }
+
+            let routerQuery = db('routers').whereIn('id', ids);
+            if (user.role !== 'admin') {
+                routerQuery = routerQuery.where('user_id', user.id);
+            }
+
+            const targetRouters = await routerQuery;
+            if (targetRouters.length === 0) {
+                req.flash('error', 'Tidak ada router yang diizinkan untuk diperbarui.');
+                return res.redirect('/routers');
+            }
+
+            const validIds = targetRouters.map(r => r.id);
+            const nextActive = action === 'activate';
+
+            await db('routers').whereIn('id', validIds).update({
+                is_active: nextActive ? 1 : 0,
+                deactivated_at: nextActive ? null : db.fn.now(),
+                deactivation_reason: nextActive ? null : (reason || null),
+                updated_at: db.fn.now()
+            });
+
+            await activityLogService.log({
+                userId: user.id,
+                type: 'router',
+                action: nextActive ? 'Aktivasi Massal Router' : 'Nonaktifkan Massal Router',
+                description: `Pengguna '${user.name}' ${nextActive ? 'mengaktifkan' : 'menonaktifkan'} ${validIds.length} router (${targetRouters.map(r => r.name).join(', ')})${!nextActive && reason ? ` — Alasan: ${reason}` : ''}`,
+                ipAddress: req.ip,
+                status: nextActive ? 'success' : 'info',
+                metadata: { router_ids: validIds, is_active: nextActive, deactivation_reason: nextActive ? null : (reason || null) }
+            });
+
+            req.flash(
+                'success',
+                nextActive
+                    ? `Berhasil mengaktifkan kembali ${validIds.length} router terpilih.`
+                    : `Berhasil menonaktifkan ${validIds.length} router terpilih. Arsip backup & laporan voucher tetap tersimpan.`
+            );
+            return res.redirect('/routers');
+        } catch (err) {
+            console.error('[RouterController] Bulk status error:', err);
+            req.flash('error', 'Gagal memproses perubahan status massal: ' + err.message);
+            return res.redirect('/routers');
         }
     },
 
@@ -596,15 +747,20 @@ async function buildRouterQuery(user, { search = '', status = 'all', userId = 'a
 
     // Status filter
     if (status === 'healthy') {
-        query = query.whereNotNull('routers.last_backup_time')
+        query = query.where('routers.is_active', 1)
+                     .whereNotNull('routers.last_backup_time')
                      .where('routers.last_backup_time', '>=', threshold);
     } else if (status === 'late') {
-        query = query.where(function() {
-            this.whereNull('routers.last_backup_time')
-                .orWhere('routers.last_backup_time', '<', threshold);
-        });
+        query = query.where('routers.is_active', 1)
+                     .where(function() {
+                         this.whereNull('routers.last_backup_time')
+                             .orWhere('routers.last_backup_time', '<', threshold);
+                     });
     } else if (status === 'never') {
-        query = query.whereNull('routers.last_backup_time');
+        query = query.where('routers.is_active', 1)
+                     .whereNull('routers.last_backup_time');
+    } else if (status === 'inactive') {
+        query = query.where('routers.is_active', 0);
     }
 
     // Keyword search
@@ -666,9 +822,11 @@ async function getRouterKPIs(user) {
 
     const row = await baseQuery.clone().select(
         db.raw('COUNT(*) as total_routers'),
-        db.raw('COUNT(CASE WHEN last_backup_time IS NOT NULL AND last_backup_time >= ? THEN 1 END) as healthy_routers', [threshold]),
-        db.raw('COUNT(CASE WHEN last_backup_time IS NULL OR last_backup_time < ? THEN 1 END) as late_routers', [threshold]),
-        db.raw('COUNT(CASE WHEN last_backup_time IS NULL THEN 1 END) as never_routers', [])
+        db.raw('COUNT(CASE WHEN is_active = 1 THEN 1 END) as active_routers'),
+        db.raw('COUNT(CASE WHEN is_active = 1 AND last_backup_time IS NOT NULL AND last_backup_time >= ? THEN 1 END) as healthy_routers', [threshold]),
+        db.raw('COUNT(CASE WHEN is_active = 1 AND (last_backup_time IS NULL OR last_backup_time < ?) THEN 1 END) as late_routers', [threshold]),
+        db.raw('COUNT(CASE WHEN is_active = 1 AND last_backup_time IS NULL THEN 1 END) as never_routers', []),
+        db.raw('COUNT(CASE WHEN is_active = 0 THEN 1 END) as inactive_routers', [])
     ).first();
 
     let backupQuery = db('backups');
@@ -680,9 +838,11 @@ async function getRouterKPIs(user) {
 
     return {
         total: parseInt(row?.total_routers || '0', 10),
+        active: parseInt(row?.active_routers || '0', 10),
         healthy: parseInt(row?.healthy_routers || '0', 10),
         late: parseInt(row?.late_routers || '0', 10),
         never: parseInt(row?.never_routers || '0', 10),
+        inactive: parseInt(row?.inactive_routers || '0', 10),
         totalBackups: parseInt(backupRow?.total_backups || '0', 10),
         healthThresholdHours
     };

@@ -47,6 +47,8 @@ module.exports = {
                 title: 'Dashboard',
                 routers: [],
                 totalRouters: 0,
+                activeRoutersCount: 0,
+                inactiveRoutersCount: 0,
                 healthyCount: 0,
                 failedCount: 0,
                 totalBackups: 0,
@@ -74,7 +76,8 @@ async function adminDashboard(req, res) {
         db('users').count('* as count').first(),
         db('routers').select(
             db.raw('COUNT(*) as total_routers'),
-            db.raw('COUNT(CASE WHEN last_backup_time IS NULL OR last_backup_time < ? THEN 1 END) as failed_routers', [threshold])
+            db.raw('COUNT(CASE WHEN is_active = 0 THEN 1 END) as inactive_routers'),
+            db.raw('COUNT(CASE WHEN is_active = 1 AND (last_backup_time IS NULL OR last_backup_time < ?) THEN 1 END) as failed_routers', [threshold])
         ).first(),
         db('backups').select(
             db.raw('COUNT(*) as total_backups'),
@@ -101,8 +104,10 @@ async function adminDashboard(req, res) {
 
     const totalUsers = parseInt(uRow.count, 10) || 0;
     const totalRouters = parseInt(rStats.total_routers, 10) || 0;
+    const inactiveRoutersCount = parseInt(rStats.inactive_routers, 10) || 0;
+    const activeRoutersCount = Math.max(0, totalRouters - inactiveRoutersCount);
     const failedRoutersCount = parseInt(rStats.failed_routers, 10) || 0;
-    const healthyRoutersCount = Math.max(0, totalRouters - failedRoutersCount);
+    const healthyRoutersCount = Math.max(0, activeRoutersCount - failedRoutersCount);
     const totalBackups = parseInt(bStats.total_backups, 10) || 0;
     const totalSizeBytes = parseInt(bStats.total_bytes, 10) || 0;
     const totalSizeFormatted = formatBytes(totalSizeBytes);
@@ -174,6 +179,7 @@ async function adminDashboard(req, res) {
 
     const problemRouters = await db('routers')
         .leftJoin('users', 'routers.user_id', 'users.id')
+        .where('routers.is_active', 1)
         .where(function() {
             this.whereNull('routers.last_backup_time')
                 .orWhere('routers.last_backup_time', '<', threshold);
@@ -190,6 +196,8 @@ async function adminDashboard(req, res) {
         title: 'Admin Dashboard',
         totalUsers,
         totalRouters,
+        activeRoutersCount,
+        inactiveRoutersCount,
         totalBackups,
         totalSizeFormatted,
         healthyRoutersCount,
@@ -213,13 +221,26 @@ async function userDashboard(req, res, user) {
             db.raw('COUNT(backups.id) as backups_count')
         )
         .groupBy('routers.id')
+        .orderBy('routers.is_active', 'desc')
         .orderBy('routers.created_at', 'desc');
 
     const totalRouters = routers.length;
+    let activeRoutersCount = 0;
+    let inactiveRoutersCount = 0;
     let healthyCount = 0;
     let failedCount = 0;
 
     for (const r of routers) {
+        const isActiveRouter = r.is_active !== 0 && r.is_active !== false;
+        r.is_active_router = isActiveRouter;
+
+        if (!isActiveRouter) {
+            r.is_healthy = false;
+            inactiveRoutersCount++;
+            continue;
+        }
+
+        activeRoutersCount++;
         const isHealthy = r.last_backup_time && dayjs(r.last_backup_time).isAfter(threshold);
         r.is_healthy = isHealthy;
         if (isHealthy) healthyCount++;
@@ -334,6 +355,8 @@ async function userDashboard(req, res, user) {
         title: 'Dashboard Router',
         routers,
         totalRouters,
+        activeRoutersCount,
+        inactiveRoutersCount,
         healthyCount,
         failedCount,
         totalBackups,

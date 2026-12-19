@@ -21,6 +21,33 @@ class SchemaMigrationService {
                 });
                 console.log('[Schema Migration] Added lockout_until column to users table.');
             }
+
+            const hasRoutersTable = await db.schema.hasTable('routers');
+            if (hasRoutersTable) {
+                const hasRouterIsActive = await db.schema.hasColumn('routers', 'is_active');
+                if (!hasRouterIsActive) {
+                    await db.schema.table('routers', (t) => {
+                        t.boolean('is_active').notNullable().defaultTo(true).after('api_token');
+                    });
+                    console.log('[Schema Migration] Added is_active column to routers table.');
+                }
+
+                const hasDeactivatedAt = await db.schema.hasColumn('routers', 'deactivated_at');
+                if (!hasDeactivatedAt) {
+                    await db.schema.table('routers', (t) => {
+                        t.timestamp('deactivated_at').nullable().defaultTo(null).after('last_backup_time');
+                    });
+                    console.log('[Schema Migration] Added deactivated_at column to routers table.');
+                }
+
+                const hasDeactivationReason = await db.schema.hasColumn('routers', 'deactivation_reason');
+                if (!hasDeactivationReason) {
+                    await db.schema.table('routers', (t) => {
+                        t.string('deactivation_reason', 255).nullable().defaultTo(null).after('deactivated_at');
+                    });
+                    console.log('[Schema Migration] Added deactivation_reason column to routers table.');
+                }
+            }
         } catch (err) {
             console.warn('[Schema Migration Check]:', err.message);
         }

@@ -218,6 +218,9 @@ class BackupQueueService {
         const finalSize = fs.existsSync(finalDestPath) ? fs.statSync(finalDestPath).size : job.fileSize;
 
         let insertedId = null;
+        let autoReactivated = false;
+        let previousDeactivationReason = null;
+
         // 1. Insert into database
         await executeDbWithRetry(async () => {
             const [id] = await db('backups').insert({
@@ -230,11 +233,42 @@ class BackupQueueService {
             });
             insertedId = id;
 
-            await db('routers').where('id', job.routerId).update({
+            const currentRouter = await db('routers')
+                .where('id', job.routerId)
+                .select('is_active', 'deactivation_reason')
+                .first();
+
+            const updatePayload = {
                 last_backup_time: db.fn.now(),
                 updated_at: db.fn.now()
-            });
+            };
+
+            if (currentRouter && (currentRouter.is_active === 0 || currentRouter.is_active === false)) {
+                autoReactivated = true;
+                previousDeactivationReason = currentRouter.deactivation_reason || null;
+                updatePayload.is_active = 1;
+                updatePayload.deactivated_at = null;
+                updatePayload.deactivation_reason = null;
+            }
+
+            await db('routers').where('id', job.routerId).update(updatePayload);
         });
+
+        if (autoReactivated) {
+            console.log(`[BackupQueue] Auto-reactivated router '${job.routerName}' (ID: ${job.routerId}) after receiving new backup.`);
+            activityLogService.log({
+                userId: job.userId,
+                routerId: job.routerId,
+                type: 'router',
+                action: 'Router Aktif Kembali Otomatis',
+                description: `Router '${job.routerName}' sebelumnya berstatus dinonaktifkan${previousDeactivationReason ? ` (${previousDeactivationReason})` : ''}, namun baru saja mengirimkan berkas '${job.cleanName}'. Status router otomatis diaktifkan kembali.`,
+                status: 'info',
+                metadata: {
+                    file_path: relativeSavedPath,
+                    previous_reason: previousDeactivationReason
+                }
+            });
+        }
 
         // 2. Retention auto-prune & Same-Day Replacement (background non-blocking)
         try {

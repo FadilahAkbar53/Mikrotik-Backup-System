@@ -53,12 +53,14 @@ router.post('/impersonate/leave', adminUserController.leaveImpersonate);
 // Routers Management
 router.get('/routers', routerController.index);
 router.get('/routers/export', routerController.exportData);
+router.post('/routers/bulk-status', routerController.bulkStatus);
 router.post('/routers/bulk-delete', routerController.bulkDelete);
 router.get('/routers/create', routerController.create);
 router.post('/routers', routerController.store);
 router.get('/routers/:id', routerController.show);
 router.get('/routers/:id/edit', routerController.edit);
 router.put('/routers/:id', routerController.update);
+router.post('/routers/:id/toggle-status', routerController.toggleStatus);
 router.delete('/routers/:id', routerController.destroy);
 router.post('/routers/:id/regenerate-token', routerController.regenerateToken);
 router.post('/routers/:id/manual-upload', webUpload.single('backup_file'), routerController.manualUpload);

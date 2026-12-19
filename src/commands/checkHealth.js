@@ -11,6 +11,7 @@ async function run() {
 
         const overdueRouters = await db('routers')
             .leftJoin('users', 'routers.user_id', 'users.id')
+            .where('routers.is_active', 1)
             .where(function() {
                 this.whereNull('routers.last_backup_time')
                     .orWhere('routers.last_backup_time', '<', threshold);

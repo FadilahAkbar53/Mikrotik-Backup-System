@@ -1,4 +1,5 @@
 <!-- Page Header -->
+<% const isRouterActive = router.is_active !== 0 && router.is_active !== false; %>
 <div class="d-flex justify-content-between align-items-start align-items-md-center mb-4 flex-column flex-md-row gap-3">
     <div class="d-flex align-items-center gap-3">
         <a href="/routers" class="btn btn-light border btn-sm p-2 rounded-2 text-secondary" title="Kembali ke Daftar Router">
@@ -6,8 +7,12 @@
         </a>
         <div>
             <div class="d-flex align-items-center gap-2 mb-1 flex-wrap">
-                <h3 class="fw-bold mb-0 text-dark"><%= router.name %></h3>
-                <% if (router.last_backup_time) { %>
+                <h3 class="fw-bold mb-0 <%= isRouterActive ? 'text-dark' : 'text-secondary' %>"><%= router.name %></h3>
+                <% if (!isRouterActive) { %>
+                    <span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle rounded-pill px-2.5 py-1 small">
+                        <i class="bi bi-pause-circle-fill me-1"></i> Dinonaktifkan (Arsip)
+                    </span>
+                <% } else if (router.last_backup_time) { %>
                     <span class="badge bg-success-subtle text-success border border-success-subtle rounded-pill px-2.5 py-1 small">
                         <i class="bi bi-check-circle-fill me-1"></i> Aktif
                     </span>
@@ -27,6 +32,20 @@
         </div>
     </div>
     <div class="d-flex align-items-center gap-2 flex-wrap">
+        <% if (isRouterActive) { %>
+            <button type="button" class="btn btn-outline-warning btn-sm d-inline-flex align-items-center gap-1.5 rounded-2 text-dark" data-bs-toggle="modal" data-bs-target="#deactivateRouterModal" title="Nonaktifkan router ini dari monitoring (arsip)">
+                <i class="bi bi-pause-circle"></i>
+                <span>Nonaktifkan</span>
+            </button>
+        <% } else { %>
+            <form action="/routers/<%= router.id %>/toggle-status" method="POST" class="d-inline">
+                <input type="hidden" name="is_active" value="1">
+                <button type="submit" class="btn btn-success btn-sm d-inline-flex align-items-center gap-1.5 rounded-2" title="Aktifkan kembali monitoring router ini">
+                    <i class="bi bi-play-circle-fill"></i>
+                    <span>Aktifkan Kembali</span>
+                </button>
+            </form>
+        <% } %>
         <a href="/routers/<%= router.id %>/edit" class="btn btn-light border btn-sm d-inline-flex align-items-center gap-1.5 rounded-2 text-secondary">
             <i class="bi bi-pencil"></i>
             <span>Edit</span>
@@ -43,6 +62,26 @@
         </button>
     </div>
 </div>
+
+<% if (!isRouterActive) { %>
+    <div class="alert alert-secondary border-0 shadow-sm d-flex align-items-start justify-content-between flex-wrap gap-2 mb-4">
+        <div class="d-flex align-items-start gap-2.5">
+            <i class="bi bi-pause-circle-fill fs-5 text-secondary mt-0.5"></i>
+            <div>
+                <div class="fw-bold text-dark">Router Ini Sedang Dinonaktifkan (Mode Arsip)</div>
+                <div class="small text-muted mt-0.5">
+                    <% if (router.deactivated_at) { %>
+                        Dinonaktifkan pada: <strong><%= formatDate(router.deactivated_at) %> WIB</strong> &bull;
+                    <% } %>
+                    <% if (router.deactivation_reason) { %>
+                        Catatan: <strong><%= router.deactivation_reason %></strong><br>
+                    <% } %>
+                    Monitoring keterlambatan dihentikan sementara. Seluruh berkas backup (<code>.backup</code> &amp; <code>.rsc</code>) serta laporan voucher tetap aman tersimpan dan dapat diunduh kapan saja. Apabila perangkat ini kembali mengirimkan backup, statusnya akan otomatis aktif lagi.
+                </div>
+            </div>
+        </div>
+    </div>
+<% } %>
 
 <!-- Tabs -->
 <ul class="nav nav-tabs border-bottom mb-4" id="routerDetailTabs" role="tablist">
@@ -874,6 +913,41 @@
                     </button>
                 </form>
             </div>
+        </div>
+    </div>
+</div>
+
+<!-- Deactivate Router Modal -->
+<div class="modal fade" id="deactivateRouterModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content border-0 shadow">
+            <form action="/routers/<%= router.id %>/toggle-status" method="POST">
+                <input type="hidden" name="is_active" value="0">
+                <div class="modal-header border-bottom border-light">
+                    <div class="d-flex align-items-center gap-2">
+                        <i class="bi bi-pause-circle-fill text-warning fs-5"></i>
+                        <h5 class="modal-title fw-bold text-dark">Nonaktifkan Router (Mode Arsip)</h5>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body p-4">
+                    <p class="text-secondary small mb-3">
+                        Router <strong><%= router.name %></strong> akan ditandai sebagai <strong>Dinonaktifkan</strong> agar tidak dianggap terlambat backup di dashboard.
+                    </p>
+                    <div class="mb-3">
+                        <label for="deactivationReasonInput" class="form-label small fw-bold text-dark">Alasan / Catatan (Opsional)</label>
+                        <input type="text" class="form-control form-control-sm" id="deactivationReasonInput" name="deactivation_reason" maxlength="255" placeholder="Contoh: Migrasi ke CCR2004, Perangkat rusak, Lokasi tutup...">
+                    </div>
+                    <div class="alert alert-info small mb-0 border-0">
+                        <i class="bi bi-info-circle-fill me-1"></i>
+                        File backup dan riwayat penjualan voucher tetap tersimpan aman. Jika suatu saat router ini kembali mengirim backup, statusnya akan otomatis aktif lagi.
+                    </div>
+                </div>
+                <div class="modal-footer border-top border-light">
+                    <button type="button" class="btn btn-sm btn-light border" data-bs-dismiss="modal">Batal</button>
+                    <button type="submit" class="btn btn-sm btn-warning fw-semibold px-3">Ya, Nonaktifkan</button>
+                </div>
+            </form>
         </div>
     </div>
 </div>

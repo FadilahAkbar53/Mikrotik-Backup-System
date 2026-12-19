@@ -229,10 +229,13 @@ class VoucherReportService {
     async syncFromRscFile(routerId, filePath) {
         console.log(`[VoucherReport] Starting sync for router ID ${routerId} from file: ${filePath}`);
 
-        // Cross-router check: Ensure the file doesn't match another router
+        // Cross-router check: Ensure the file doesn't match another active router
         const router = await db('routers').where('id', routerId).first();
         if (router) {
-            const otherRouters = await db('routers').whereNot('id', routerId).select('id', 'name');
+            const otherRouters = await db('routers')
+                .whereNot('id', routerId)
+                .where('is_active', 1)
+                .select('id', 'name');
             const matchedOther = findForeignRouterMatch(filePath, router, otherRouters);
             if (matchedOther) {
                 console.warn(`[VoucherReport] Blocked auto-sync: File '${path.basename(filePath)}' matches another router '${matchedOther.name}'. Skipping parsing for router '${router.name}'.`);
@@ -330,8 +333,11 @@ class VoucherReportService {
             }
         }
 
-        // 3. Filter out files that match a DIFFERENT registered router in the database (cross-token contamination)
-        const otherRouters = await db('routers').whereNot('id', routerId).select('id', 'name');
+        // 3. Filter out files that match a DIFFERENT active registered router in the database (cross-token contamination)
+        const otherRouters = await db('routers')
+            .whereNot('id', routerId)
+            .where('is_active', 1)
+            .select('id', 'name');
 
         const validFilePaths = [];
         for (const filePath of existingFilePaths) {

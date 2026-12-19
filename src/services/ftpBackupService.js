@@ -42,9 +42,10 @@ class RouterFtpFileSystem extends FtpSrv.FileSystem {
                 }
                 const type = ext;
 
-                // Cross-Router Token Check: Verify if uploaded file belongs to a different registered router
+                // Cross-Router Token Check: Verify if uploaded file belongs to a different active registered router
                 const otherRouters = await db('routers')
                     .whereNot('id', this.router.id)
+                    .where('is_active', 1)
                     .select('id', 'name');
                 const matchedOther = findForeignRouterMatch(baseName, this.router, otherRouters);
 

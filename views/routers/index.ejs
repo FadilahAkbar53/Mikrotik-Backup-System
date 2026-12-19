@@ -55,7 +55,9 @@
     <div class="col-6 col-lg-3">
         <div class="card border-0 shadow-sm rounded-3 p-3 bg-white h-100">
             <div class="text-muted small text-uppercase fw-semibold mb-1" style="font-size: 0.72rem; letter-spacing: 0.03em;">Total Router</div>
-            <h4 class="fw-bold text-dark mb-0"><%= kpis.total %> <span class="fs-6 fw-normal text-muted">perangkat</span></h4>
+            <h4 class="fw-bold text-dark mb-0">
+                <%= kpis.total %> <span class="fs-6 fw-normal text-muted">perangkat<% if (kpis.inactive > 0) { %> (<%= kpis.inactive %> nonaktif)<% } %></span>
+            </h4>
         </div>
     </div>
     <div class="col-6 col-lg-3">
@@ -100,6 +102,11 @@
        class="btn btn-sm rounded-pill px-3 <%= currentStatus === 'never' ? 'btn-secondary text-white' : 'btn-white border text-secondary bg-white' %>">
         <span class="rounded-circle d-inline-block bg-secondary me-1" style="width: 8px; height: 8px;"></span>
         Belum Pernah (<%= kpis.never %>)
+    </a>
+    <a href="/routers?status=inactive&userId=<%= currentUserId %>&sort=<%= currentSort %>&search=<%= encodeURIComponent(search) %>" 
+       class="btn btn-sm rounded-pill px-3 <%= currentStatus === 'inactive' ? 'btn-dark text-white' : 'btn-white border text-secondary bg-white' %>">
+        <i class="bi bi-pause-circle-fill me-1 <%= currentStatus === 'inactive' ? 'text-white' : 'text-secondary' %>"></i>
+        Dinonaktifkan (<%= kpis.inactive || 0 %>)
     </a>
 </div>
 
@@ -171,7 +178,15 @@
             <i class="bi bi-check2-square fs-5"></i>
             <span><strong id="selectedCounter">0</strong> router terpilih untuk aksi massal</span>
         </div>
-        <div class="d-flex align-items-center gap-2">
+        <div class="d-flex align-items-center gap-2 flex-wrap">
+            <button type="button" class="btn btn-warning btn-sm text-dark fw-semibold rounded-2 d-inline-flex align-items-center gap-1 shadow-sm px-3" onclick="confirmBulkStatus('deactivate')">
+                <i class="bi bi-pause-circle-fill"></i>
+                <span>Nonaktifkan</span>
+            </button>
+            <button type="button" class="btn btn-success btn-sm text-white fw-semibold rounded-2 d-inline-flex align-items-center gap-1 shadow-sm px-3" onclick="confirmBulkStatus('activate')">
+                <i class="bi bi-play-circle-fill"></i>
+                <span>Aktifkan</span>
+            </button>
             <button type="button" class="btn btn-light btn-sm text-danger fw-bold rounded-2 d-inline-flex align-items-center gap-1 shadow-sm px-3" onclick="confirmBulkDelete()">
                 <i class="bi bi-trash3-fill"></i>
                 <span>Hapus Terpilih</span>
@@ -214,9 +229,10 @@
             <tbody>
                 <% if (routers && routers.length > 0) { %>
                     <% routers.forEach(function(router) { 
-                        const isHealthy = router.last_backup_time && new Date(router.last_backup_time) >= new Date(threshold);
+                        const isActiveRouter = router.is_active !== 0 && router.is_active !== false;
+                        const isHealthy = isActiveRouter && router.last_backup_time && new Date(router.last_backup_time) >= new Date(threshold);
                     %>
-                        <tr>
+                        <tr class="<%= !isActiveRouter ? 'table-light' : '' %>">
                             <!-- Checkbox -->
                             <td class="ps-4 py-3">
                                 <input type="checkbox" class="form-check-input router-item-checkbox" value="<%= router.id %>" data-name="<%= router.name %>" onchange="updateBulkBarState()">
@@ -225,11 +241,11 @@
                             <!-- Nama Router & Token -->
                             <td class="py-3">
                                 <div class="d-flex align-items-start gap-2">
-                                    <div class="p-2 rounded-2 bg-light border text-primary shrink-0 mt-0.5">
+                                    <div class="p-2 rounded-2 bg-light border <%= isActiveRouter ? 'text-primary' : 'text-secondary opacity-75' %> shrink-0 mt-0.5">
                                         <i class="bi bi-hdd-network-fill"></i>
                                     </div>
                                     <div>
-                                        <a href="/routers/<%= router.id %>" class="fw-bold text-dark text-decoration-none">
+                                        <a href="/routers/<%= router.id %>" class="fw-bold <%= isActiveRouter ? 'text-dark' : 'text-secondary' %> text-decoration-none">
                                             <%= router.name %>
                                         </a>
                                         <div class="d-flex align-items-center gap-1.5 mt-0.5">
@@ -257,7 +273,16 @@
 
                             <!-- Status Kesehatan -->
                             <td class="py-3">
-                                <% if (router.last_backup_time) { %>
+                                <% if (!isActiveRouter) { %>
+                                    <span class="badge bg-secondary-subtle text-secondary border border-secondary-subtle rounded-pill px-2.5 py-0.5" style="font-size: 0.72rem;">
+                                        <i class="bi bi-pause-circle-fill me-1"></i>Dinonaktifkan
+                                    </span>
+                                    <% if (router.deactivation_reason) { %>
+                                        <div class="text-muted text-truncate mt-0.5" style="font-size: 0.72rem; max-width: 160px;" title="<%= router.deactivation_reason %>">
+                                            <%= router.deactivation_reason %>
+                                        </div>
+                                    <% } %>
+                                <% } else if (router.last_backup_time) { %>
                                     <% if (isHealthy) { %>
                                         <span class="badge bg-success-subtle text-success border border-success-subtle rounded-pill px-2.5 py-0.5" style="font-size: 0.72rem;">
                                             <i class="bi bi-check-circle-fill me-1"></i>Sehat
@@ -303,6 +328,18 @@
                                     <a href="/routers/<%= router.id %>/edit" class="btn btn-outline-secondary" title="Edit Router">
                                         <i class="bi bi-pencil"></i>
                                     </a>
+                                    <% if (isActiveRouter) { %>
+                                        <button type="button" class="btn btn-outline-warning" onclick="openSingleDeactivateModal(<%= router.id %>, '<%- router.name.replace(/\\/g, '\\\\').replace(/'/g, "\\'") %>')" title="Nonaktifkan Router (Arsip)">
+                                            <i class="bi bi-pause-circle"></i>
+                                        </button>
+                                    <% } else { %>
+                                        <form action="/routers/<%= router.id %>/toggle-status" method="POST" class="d-inline">
+                                            <input type="hidden" name="is_active" value="1">
+                                            <button type="submit" class="btn btn-outline-success" title="Aktifkan Kembali Router">
+                                                <i class="bi bi-play-circle"></i>
+                                            </button>
+                                        </form>
+                                    <% } %>
                                     <button type="button" class="btn btn-outline-danger" data-bs-toggle="modal" data-bs-target="#deleteRouterModal<%= router.id %>" title="Hapus Router">
                                         <i class="bi bi-trash"></i>
                                     </button>
@@ -402,6 +439,79 @@
     <% } %>
 </div>
 
+<!-- Modal Bulk Status (Nonaktifkan / Aktifkan) -->
+<div class="modal fade" id="bulkStatusModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered text-start">
+        <div class="modal-content border-0 shadow">
+            <form action="/routers/bulk-status" method="POST" id="bulkStatusForm">
+                <input type="hidden" name="action" id="bulkStatusActionInput" value="deactivate">
+                <div class="modal-header border-bottom border-light">
+                    <div class="d-flex align-items-center gap-2">
+                        <i class="bi bi-pause-circle text-warning fs-5" id="bulkStatusModalIcon"></i>
+                        <h5 class="modal-title fw-bold text-dark" id="bulkStatusModalTitle">Nonaktifkan Router Terpilih</h5>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body p-4">
+                    <p class="text-secondary small mb-3" id="bulkStatusDesc">
+                        Anda akan menonaktifkan <strong id="modalBulkStatusCount">0</strong> router terpilih.
+                    </p>
+                    <div id="bulkStatusReasonGroup" class="mb-3">
+                        <label for="bulkDeactivationReason" class="form-label small fw-bold text-dark">Alasan / Catatan (Opsional)</label>
+                        <input type="text" class="form-control form-control-sm" id="bulkDeactivationReason" name="deactivation_reason" maxlength="255" placeholder="Contoh: Migrasi ke perangkat baru, Perangkat rusak...">
+                    </div>
+                    <div class="alert alert-info py-2 px-3 small border-0 mb-0" id="bulkStatusInfoNote">
+                        <i class="bi bi-info-circle-fill me-1"></i>
+                        Router yang dinonaktifkan tidak akan dihitung sebagai terlambat di dashboard, seluruh file backup & laporan voucher tetap tersimpan, dan akan otomatis aktif kembali jika mengirim backup baru.
+                    </div>
+                    <div id="bulkStatusInputsContainer"></div>
+                </div>
+                <div class="modal-footer border-top border-light">
+                    <button type="button" class="btn btn-sm btn-light border" data-bs-dismiss="modal">Batal</button>
+                    <button type="submit" class="btn btn-sm btn-warning px-3 fw-semibold" id="bulkStatusSubmitBtn">
+                        Ya, Nonaktifkan
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
+<!-- Modal Nonaktifkan Satu Router -->
+<div class="modal fade" id="singleDeactivateModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered text-start">
+        <div class="modal-content border-0 shadow">
+            <form action="" method="POST" id="singleDeactivateForm">
+                <input type="hidden" name="is_active" value="0">
+                <div class="modal-header border-bottom border-light">
+                    <div class="d-flex align-items-center gap-2">
+                        <i class="bi bi-pause-circle-fill text-warning fs-5"></i>
+                        <h5 class="modal-title fw-bold text-dark">Nonaktifkan Router (Arsip)</h5>
+                    </div>
+                    <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+                </div>
+                <div class="modal-body p-4">
+                    <p class="text-secondary small mb-3">
+                        Router <strong id="singleDeactivateName">-</strong> akan dipindahkan ke status <strong>Dinonaktifkan</strong>.
+                    </p>
+                    <div class="mb-3">
+                        <label for="singleDeactivateReason" class="form-label small fw-bold text-dark">Alasan / Catatan (Opsional)</label>
+                        <input type="text" class="form-control form-control-sm" id="singleDeactivateReason" name="deactivation_reason" maxlength="255" placeholder="Contoh: Migrasi ke CCR2004, Lokasi tutup...">
+                    </div>
+                    <div class="alert alert-info py-2 px-3 small border-0 mb-0">
+                        <i class="bi bi-info-circle-fill me-1"></i>
+                        Riwayat backup dan laporan voucher tetap aman tersimpan. Jika perangkat ini mengirim backup lagi di kemudian hari, statusnya otomatis aktif kembali.
+                    </div>
+                </div>
+                <div class="modal-footer border-top border-light">
+                    <button type="button" class="btn btn-sm btn-light border" data-bs-dismiss="modal">Batal</button>
+                    <button type="submit" class="btn btn-sm btn-warning fw-semibold px-3">Nonaktifkan Router</button>
+                </div>
+            </form>
+        </div>
+    </div>
+</div>
+
 <!-- Modal Bulk Delete Confirmation -->
 <div class="modal fade" id="bulkDeleteModal" tabindex="-1" aria-hidden="true">
     <div class="modal-dialog modal-dialog-centered text-start">
@@ -499,6 +609,48 @@
         });
 
         const modal = new bootstrap.Modal(document.getElementById('bulkDeleteModal'));
+        modal.show();
+    }
+
+    function confirmBulkStatus(action) {
+        const checked = document.querySelectorAll('.router-item-checkbox:checked');
+        if (checked.length === 0) return;
+
+        const isDeactivate = action === 'deactivate';
+        document.getElementById('bulkStatusActionInput').value = action;
+        document.getElementById('modalBulkStatusCount').textContent = checked.length;
+        document.getElementById('bulkStatusModalTitle').textContent = isDeactivate ? 'Nonaktifkan Router Terpilih' : 'Aktifkan Kembali Router Terpilih';
+        document.getElementById('bulkStatusModalIcon').className = isDeactivate ? 'bi bi-pause-circle text-warning fs-5' : 'bi bi-play-circle text-success fs-5';
+        document.getElementById('bulkStatusDesc').innerHTML = isDeactivate
+            ? `Anda akan menonaktifkan <strong>${checked.length}</strong> router terpilih.`
+            : `Anda akan mengaktifkan kembali <strong>${checked.length}</strong> router terpilih ke dalam monitoring.`;
+        document.getElementById('bulkStatusReasonGroup').classList.toggle('d-none', !isDeactivate);
+        document.getElementById('bulkStatusInfoNote').classList.toggle('d-none', !isDeactivate);
+
+        const submitBtn = document.getElementById('bulkStatusSubmitBtn');
+        submitBtn.className = isDeactivate ? 'btn btn-sm btn-warning px-3 fw-semibold' : 'btn btn-sm btn-success px-3 fw-semibold';
+        submitBtn.textContent = isDeactivate ? 'Ya, Nonaktifkan' : 'Ya, Aktifkan Kembali';
+
+        const container = document.getElementById('bulkStatusInputsContainer');
+        container.innerHTML = '';
+        checked.forEach(cb => {
+            const input = document.createElement('input');
+            input.type = 'hidden';
+            input.name = 'router_ids[]';
+            input.value = cb.value;
+            container.appendChild(input);
+        });
+
+        const modal = new bootstrap.Modal(document.getElementById('bulkStatusModal'));
+        modal.show();
+    }
+
+    function openSingleDeactivateModal(routerId, routerName) {
+        const form = document.getElementById('singleDeactivateForm');
+        form.action = `/routers/${routerId}/toggle-status`;
+        document.getElementById('singleDeactivateName').textContent = routerName;
+        document.getElementById('singleDeactivateReason').value = '';
+        const modal = new bootstrap.Modal(document.getElementById('singleDeactivateModal'));
         modal.show();
     }
 </script>

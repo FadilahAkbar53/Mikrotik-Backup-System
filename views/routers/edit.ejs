@@ -15,6 +15,21 @@
                         <input type="text" class="form-control" id="name" name="name" value="<%= router.name %>" required autofocus>
                     </div>
 
+                    <% const isRouterActive = router.is_active !== 0 && router.is_active !== false; %>
+                    <div class="mb-3">
+                        <label for="is_active" class="form-label fw-bold small text-dark">Status Monitoring Router</label>
+                        <select class="form-select" id="is_active" name="is_active" onchange="toggleDeactivationReasonGroup(this.value)">
+                            <option value="1" <%= isRouterActive ? 'selected' : '' %>>Aktif (Dipantau Normal)</option>
+                            <option value="0" <%= !isRouterActive ? 'selected' : '' %>>Dinonaktifkan / Arsip (Migrasi atau Perangkat Mati)</option>
+                        </select>
+                        <div class="form-text small text-muted">Router yang dinonaktifkan tidak masuk hitungan terlambat di dashboard, namun arsip backup &amp; laporan voucher tetap tersimpan dan otomatis aktif kembali jika mengirim backup baru.</div>
+                    </div>
+
+                    <div class="mb-3 <%= isRouterActive ? 'd-none' : '' %>" id="deactivationReasonGroup">
+                        <label for="deactivation_reason" class="form-label fw-bold small text-dark">Catatan / Alasan Nonaktif (Opsional)</label>
+                        <input type="text" class="form-control" id="deactivation_reason" name="deactivation_reason" maxlength="255" value="<%= router.deactivation_reason || '' %>" placeholder="Contoh: Migrasi ke router baru, Perangkat rusak...">
+                    </div>
+
                     <div class="mb-3">
                         <label class="form-label fw-bold small text-muted">API Token</label>
                         <input type="text" class="form-control bg-light font-monospace small" value="<%= router.api_token %>" readonly>
@@ -31,3 +46,11 @@
         </div>
     </div>
 </div>
+
+<script>
+    function toggleDeactivationReasonGroup(val) {
+        const group = document.getElementById('deactivationReasonGroup');
+        if (!group) return;
+        group.classList.toggle('d-none', val === '1');
+    }
+</script>
